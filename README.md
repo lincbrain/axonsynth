@@ -36,6 +36,64 @@ conda activate axonsynth
 
 The smaller CPU analysis environment is defined in `paper_analysis/environment.yml`. Set site paths with `DATA_ROOT` and `OUTPUT_ROOT`; `config/site.example.env` documents the local variables.
 
+## Training
+
+Training uses only synthetic data. Activate the `axonsynth` environment, set
+your paths, and submit jobs from the repository root. Add `-p <partition>` or
+other site options to `sbatch` as needed.
+
+```bash
+cp config/site.example.env config/site.env   # edit the paths
+source config/site.env
+```
+
+**1. Generate labels (once).** Each array task writes one 128³ label and
+probability volume at 0.8 µm, seeded with `42000 + id`:
+
+```bash
+sbatch --array=0-499%50 datagen/run/128/gen_labels_array.sbatch
+```
+
+Volumes are written to `${DENSE_LABEL_ROOT}/train`. Training uses
+`vol0000`–`vol0099` for validation and `vol0100`–`vol0499` for training.
+
+**2. Smoke test.** One epoch on two volumes, in both modes:
+
+```bash
+OUTPUT_DIR=/path/to/smoke sbatch run/smoke/train_modes_smoke.sbatch
+```
+
+**3. Train the three-class model:**
+
+```bash
+OUTPUT_DIR=/path/to/run sbatch run/production/train_three_class_v2.sbatch
+```
+
+The script contains the full recipe: 200 epochs, batch size 2, learning rate
+1e-4, 800 synthetic training samples per cache, and a new cache every 3
+epochs. It requests one GPU, 50 CPUs, 256 GB RAM, and 48 h. The released model
+took about 100 GPU-hours on one NVIDIA L40S. Most of that time is image
+synthesis: each cache takes about 78 min to build, while an epoch of gradient
+updates takes under a minute.
+
+A full run needs about three submissions. Resubmit the same command with the
+same `OUTPUT_DIR`; training resumes from the last completed epoch and stops if
+the arguments have changed. Use a new `OUTPUT_DIR` for a new run. Logs are
+written to `local/logs/`.
+
+Outputs in `OUTPUT_DIR`:
+
+- `checkpoints/best_model.pt`: best score on the fixed synthetic validation
+  set (mean of foreground, shell, and interior Dice). Use this checkpoint for
+  inference. The released model is epoch 136.
+- `checkpoints/last_state.pt` and `checkpoints/epoch_XXXX.pt` (every 10
+  epochs): resume points.
+- `tensorboard/`: losses, validation scores, and preview images.
+
+No real images are used for training or checkpoint selection. The binary
+ablation follows the same steps with `run/ablations/train_binary_baseline.sbatch`;
+its released checkpoint is `checkpoints/best_model_ep200.pt`.
+
 ## Full-Field Inference
 
 The model expects isotropic model-order input. Prepare anisotropic NIfTI data
